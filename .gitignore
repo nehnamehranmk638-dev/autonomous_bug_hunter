@@ -1,0 +1,13 @@
+.venv/
+.phase0-tools/
+__pycache__/
+*.py[cod]
+/.env*
+!/.env.example
+.bughunter/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+dist/
+*.egg-info/

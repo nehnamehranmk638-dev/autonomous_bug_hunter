@@ -1,0 +1,1 @@
+"""Bug Hunter research scaffold."""
