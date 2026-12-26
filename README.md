@@ -24,6 +24,30 @@ Bug Hunter first checks the original tests. It then changes one rule at a time i
 
 Each trial runs inside a fresh container with networking disabled, read-only source, a temporary writable directory and a 30-second limit. This first runner copies Python files only and supports projects that run with the standard library and the pytest packages in the image. The original suite must have a passing test and no failures. Only a previously passing test that fails during its test body can qualify a change. Use `--limit 5` to try five changes or `--controls 2` to sample up to two original functions for comparison.
 
+## Check one suspected mistake
+
+The ticket counter promises a discount for ten people. Phase 2 can check that promise using the hand-written test in `examples/check_discount.py`. Start a local Docker engine with Linux containers, then run these commands from the project folder.
+
+```sh
+docker build -f docker/Dockerfile.sandbox -t bughunter-sandbox:local docker
+uv run bughunter verify examples/tickets examples/check_discount.py --expect "group_discount(10) is True"
+```
+
+The expected result is `likely_bug`. The check asks for a discount for exactly ten people. The program returns false on all three attempts. To try another rule, supply a file with a single top-level pytest function ending in one assertion. Pass its expression after `--expect`. Bug Hunter compares the expression and the failing line. A person still chooses which behavior is correct.
+
+| Result | Meaning |
+| --- | --- |
+| `likely_bug` | The chosen assertion failed the same way three times. |
+| `refuted` | The assertion passed three times. |
+| `broken_test` | The check needs correction, for example a missing import or wrong argument. |
+| `flaky` | Outcomes differed across attempts. |
+| `timeout` | A run hit the time limit and needs review. |
+| `review` | The evidence was inconclusive or the failure came from elsewhere. |
+
+Each attempt gets a new non-root container with networking disabled, one CPU, 512 MiB of memory, a read-only copy of the Python files and 64 MiB of temporary storage. The default limit is ten seconds per test. Change it with `--timeout` in seconds. The sandbox image includes pytest and its JSON reporter. Projects requiring other dependencies need an image that includes them.
+
+The command returns the verdict and the evidence for each attempt, including the exit code, elapsed time, up to 64 KiB each of standard output and error, and a pytest report up to 1 MiB when available. The local run log stores labels, timings and status codes. Raw test output stays out of the log because it may contain project data.
+
 ### Where results go
 
 Each analysis, mutation or model check writes a run ID and events to `.bughunter/runs.sqlite3` and `.bughunter/runs/<run_id>/events.jsonl`. A mutation run also writes `manifest.json` with the source fingerprint, Git revision when available, seed, edits and tests that caught them. Repeat with the same source, seed and options to reproduce the selection. The Python helper `case_files(project, case)` builds the input for a future AI trial and withholds whole test files that reveal the answer. Keep the manifest for scoring.
@@ -65,4 +89,4 @@ uv run --locked mypy src tests
 uv run --locked pytest
 ```
 
-The unit tests use mock HTTP transports and temporary databases. Set `BUGHUNTER_TEST_DOCKER=1` after building the image to include the live ticket test. GitHub Actions runs that check on Python 3.13.
+The unit tests use mock HTTP transports and temporary databases. Set `BUGHUNTER_TEST_DOCKER=1` after building both images to include the live Docker checks. GitHub Actions runs them on Python 3.13.

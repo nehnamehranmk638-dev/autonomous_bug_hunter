@@ -34,3 +34,11 @@ jobs:
         env:
           BUGHUNTER_TEST_DOCKER: "1"
         run: uv run --locked pytest -q tests/test_mutation_runner.py::test_real_ticket_suite
+      - name: Build the candidate test sandbox
+        if: matrix.python-version == '3.13'
+        run: docker build -f docker/Dockerfile.sandbox -t bughunter-sandbox:local docker
+      - name: Check validation and sandbox isolation in Docker
+        if: matrix.python-version == '3.13'
+        env:
+          BUGHUNTER_TEST_DOCKER: "1"
+        run: uv run --locked pytest -v tests/test_sandbox_docker.py

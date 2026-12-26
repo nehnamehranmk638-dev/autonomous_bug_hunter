@@ -29,7 +29,7 @@ def test_container_is_removed_on_timeout(tmp_path: Path, monkeypatch: pytest.Mon
     client = MagicMock()
     container = client.containers.create.return_value
     container.wait.side_effect = TimeoutError
-    monkeypatch.setattr("bughunter.mutation_runner.DockerClient.from_env", lambda timeout: client)
+    monkeypatch.setattr("bughunter.sandbox.runner.DockerClient.from_env", lambda timeout: client)
     with pytest.raises(SuiteError):
         docker_suite(tmp_path)
     options = client.containers.create.call_args.kwargs

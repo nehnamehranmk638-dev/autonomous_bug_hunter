@@ -17,6 +17,8 @@ from bughunter.llm.budget import BudgetSnapshot
 from bughunter.logging import RunLog, revision
 from bughunter.mutation_runner import SuiteError, docker_suite
 from bughunter.mutations import run_mutations
+from bughunter.sandbox.runner import SandboxError
+from bughunter.sandbox.validator import verify
 
 app = typer.Typer(no_args_is_help=True)
 ConfigPath = Annotated[Path | None, typer.Option("--config", help="Path to a TOML settings file.")]
@@ -164,3 +166,40 @@ def mutate(
     }
     log.record("result", manifest.model_dump(mode="json"))
     typer.echo(json.dumps(summary, indent=2))
+
+
+@app.command("verify")
+def verify_command(
+    repo: Path,
+    test_file: Path,
+    expect: Annotated[str, typer.Option(help="Python expression after the test's assert keyword.")],
+    timeout: Annotated[int, typer.Option(min=1, max=300)] = 10,
+) -> None:
+    """Check a single proposed assertion three times inside Docker."""
+    log = RunLog("verify", flags={"repo": repo.resolve().name, "timeout": timeout})
+    try:
+        project = analyze(repo)
+        source = test_file.read_text(encoding="utf-8")
+        verdict = verify(project.files, source, expect, timeout=timeout)
+    except (OSError, ValueError, SyntaxError, SandboxError) as error:
+        log.record("error", {"type": type(error).__name__})
+        message = (
+            str(error) if isinstance(error, SandboxError) else "Check the project and test file."
+        )
+        typer.echo(message, err=True)
+        raise typer.Exit(1) from None
+    # Raw pytest output can contain arbitrary project data. Persist only the outcome and timings.
+    log.record(
+        "result",
+        {
+            "commit": revision(repo),
+            "source_sha256": project.digest(),
+            "validator_label": verdict.label,
+            "reason": verdict.reason,
+            "runs": [
+                run.model_dump(mode="json", exclude={"stdout", "stderr", "report"})
+                for run in verdict.runs
+            ],
+        },
+    )
+    typer.echo(json.dumps({"run_id": log.run_id, **verdict.model_dump(mode="json")}, indent=2))

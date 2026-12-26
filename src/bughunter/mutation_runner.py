@@ -3,9 +3,9 @@
 from pathlib import Path
 from typing import Literal
 
-from docker.client import DockerClient
-from docker.errors import DockerException
 from pydantic import BaseModel, ValidationError
+
+from bughunter.sandbox.runner import SandboxError, run_container
 
 IMAGE = "bughunter-mutation:local"
 
@@ -50,31 +50,9 @@ def outcomes(raw: bytes, exit_code: int) -> dict[str, str]:
 def docker_suite(folder: Path) -> dict[str, str]:
     """Only the source snapshot is mounted. The image provides pytest and its reporter."""
     try:
-        client = DockerClient.from_env(timeout=35)
-        try:
-            container = client.containers.create(
-                IMAGE,
-                network_disabled=True,
-                network_mode="none",
-                read_only=True,
-                user="65534:65534",
-                cap_drop=["ALL"],
-                security_opt=["no-new-privileges"],
-                tmpfs={"/tmp": "rw,nosuid,nodev,size=64m,mode=1777"},
-                mem_limit="512m",
-                nano_cpus=1_000_000_000,
-                pids_limit=64,
-                volumes={str(folder.resolve()): {"bind": "/repo", "mode": "ro"}},
-            )
-            try:
-                container.start()
-                status = container.wait(timeout=30)
-                return outcomes(container.logs(stderr=False), status["StatusCode"])
-            finally:
-                container.remove(force=True)
-        finally:
-            client.close()
-    except (DockerException, OSError):
+        status, raw = run_container(folder, IMAGE, 30)
+        return outcomes(raw, status)
+    except (SandboxError, TimeoutError):
         raise SuiteError(
             f"Could not complete the isolated test run. Check Docker, the {IMAGE} image "
             "and the 30-second suite limit."
