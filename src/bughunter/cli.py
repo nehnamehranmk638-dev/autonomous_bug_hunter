@@ -1,6 +1,7 @@
-"""Phase 0 configuration and provider checks."""
+"""Command-line entry points for local analysis and provider checks."""
 
 import asyncio
+import json
 import sqlite3
 from pathlib import Path
 from typing import Annotated, Literal
@@ -9,9 +10,13 @@ import httpx
 import typer
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from bughunter.analysis.python import analyze
 from bughunter.config import Settings, describe_settings_error, load_settings
 from bughunter.llm import BudgetExceeded, LLMProviderError, StructuredOutputError, client_for
 from bughunter.llm.budget import BudgetSnapshot
+from bughunter.logging import RunLog, revision
+from bughunter.mutation_runner import SuiteError, docker_suite
+from bughunter.mutations import run_mutations
 
 app = typer.Typer(no_args_is_help=True)
 ConfigPath = Annotated[Path | None, typer.Option("--config", help="Path to a TOML settings file.")]
@@ -75,10 +80,87 @@ def llm_smoke(prompt: str, config: ConfigPath = None) -> None:
     """Request a short structured answer and print the response and run budget."""
     settings = _settings(config)
     try:
+        log = RunLog("llm-smoke", settings=settings, prompts={"smoke": "1"})
         report = asyncio.run(_smoke(settings, prompt))
+        log.record("result", report.model_dump(mode="json", exclude={"output"}))
     except (OSError, sqlite3.Error):
-        typer.echo("Could not read or write the local response cache.", err=True)
+        typer.echo("Could not read or write the local cache or run log.", err=True)
         raise typer.Exit(1) from None
-    typer.echo(report.model_dump_json(indent=2, exclude_none=True))
+    typer.echo(
+        json.dumps(
+            {"run_id": log.run_id, **report.model_dump(mode="json", exclude_none=True)}, indent=2
+        )
+    )
     if report.status != "ok":
         raise typer.Exit(1)
+
+
+@app.command("analyze")
+def analyze_command(repo: Path) -> None:
+    """List Python functions, signatures, calls and referenced tests without importing code."""
+    log = RunLog("analyze", flags={"repo": repo.name})
+    try:
+        project = analyze(repo)
+    except (ValueError, SyntaxError, OSError) as error:
+        log.record("error", {"type": type(error).__name__})
+        typer.echo("Could not read the Python source. Check the directory and syntax.", err=True)
+        raise typer.Exit(1) from None
+    log.record(
+        "result",
+        {
+            "commit": revision(repo),
+            "source_sha256": project.digest(),
+            "functions": [f.function_id for f in project.functions],
+        },
+    )
+    typer.echo(
+        json.dumps(
+            {"run_id": log.run_id, "functions": [f.model_dump() for f in project.functions]},
+            indent=2,
+        )
+    )
+
+
+@app.command()
+def mutate(
+    repo: Path,
+    seed: int = 0,
+    limit: Annotated[int | None, typer.Option(min=1)] = None,
+    controls: Annotated[int, typer.Option(min=0)] = 1,
+) -> None:
+    """Keep deliberate changes detected by the original tests inside Docker."""
+    log = RunLog(
+        "mutate", seed=seed, flags={"repo": repo.name, "limit": limit, "controls": controls}
+    )
+    try:
+        project = analyze(repo)
+        if not project.functions:
+            raise SuiteError("No Python functions found in the project.")
+        manifest = run_mutations(
+            project,
+            repo.resolve().name,
+            revision(repo),
+            seed,
+            docker_suite,
+            limit=limit,
+            controls=controls,
+        )
+        path = log.directory / "manifest.json"
+        path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    except (ValueError, SyntaxError, OSError, SuiteError) as error:
+        log.record("error", {"type": type(error).__name__})
+        message = (
+            str(error) if isinstance(error, SuiteError) else "Check the source and output paths."
+        )
+        typer.echo(message, err=True)
+        raise typer.Exit(1) from None
+    killed = sum(case.mutation is not None for case in manifest.cases)
+    summary = {
+        "run_id": log.run_id,
+        "attempted": manifest.attempted,
+        "caught": killed,
+        "controls": len(manifest.cases) - killed,
+        "manifest": str(path),
+    }
+    log.record("result", manifest.model_dump(mode="json"))
+    typer.echo(json.dumps(summary, indent=2))

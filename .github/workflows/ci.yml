@@ -26,3 +26,11 @@ jobs:
       - run: uv run --locked ruff format --check .
       - run: uv run --locked mypy src tests
       - run: uv run --locked pytest
+      - name: Build the isolated mutation test image
+        if: matrix.python-version == '3.13'
+        run: docker build -f docker/Dockerfile.mutation -t bughunter-mutation:local docker
+      - name: Verify the ticket demo against real pytest results
+        if: matrix.python-version == '3.13'
+        env:
+          BUGHUNTER_TEST_DOCKER: "1"
+        run: uv run --locked pytest -q tests/test_mutation_runner.py::test_real_ticket_suite

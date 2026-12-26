@@ -1,8 +1,36 @@
 # Bug Hunter
 
-Bug Hunter is a research project for studying how expected-behavior context and execution-based verification affect the precision of Python logic-bug hypotheses. Phase 0 provides typed configuration, a structured LLM client, a persistent cache, and per-run budget accounting.
+Bug Hunter studies how well AI can find logic mistakes in Python. Phase 1 reads a project and makes practice problems from small changes that its own tests catch. You can try the ticket counter without an AI account.
 
-## Setup
+## Try the ticket counter
+
+With Python 3.11+ and [uv](https://docs.astral.sh/uv/) installed, run these commands from the project folder.
+
+```sh
+uv sync --locked
+uv run bughunter analyze examples/tickets
+```
+
+The ticket counter lets children under five ride free. Look for `rides_free` in the output. It shows the rule, the function that uses it, and the tests that check it. The analyzer reads Python files without importing them. It follows direct calls, common import aliases and simple method calls. It can miss calls chosen at runtime.
+
+To try deliberate mistakes, start a local Docker engine with Linux containers and run the following.
+
+```sh
+docker build -f docker/Dockerfile.mutation -t bughunter-mutation:local docker
+uv run bughunter mutate examples/tickets --seed 7
+```
+
+Bug Hunter first checks the original tests. It then changes one rule at a time in a temporary copy. For example, a change from `age < 5` to `age <= 5` gives five-year-olds a free ride. The fifth-birthday test catches it. The demo also has a known mistake that the existing tests miss. A group of exactly ten should receive a discount.
+
+Each trial runs inside a fresh container with networking disabled, read-only source, a temporary writable directory and a 30-second limit. This first runner copies Python files only and supports projects that run with the standard library and the pytest packages in the image. The original suite must have a passing test and no failures. Only a previously passing test that fails during its test body can qualify a change. Use `--limit 5` to try five changes or `--controls 2` to sample up to two original functions for comparison.
+
+### Where results go
+
+Each analysis, mutation or model check writes a run ID and events to `.bughunter/runs.sqlite3` and `.bughunter/runs/<run_id>/events.jsonl`. A mutation run also writes `manifest.json` with the source fingerprint, Git revision when available, seed, edits and tests that caught them. Repeat with the same source, seed and options to reproduce the selection. The Python helper `case_files(project, case)` builds the input for a future AI trial and withholds whole test files that reveal the answer. Keep the manifest for scoring.
+
+The logging API accepts labeled hypothesis outcomes for future experiments. `bughunter.analysis.metrics.by_arm` groups those records by experiment settings and computes precision, recall and cost. An unchanged comparison function can still contain a pre-existing mistake.
+
+## Optional AI setup
 
 Install Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). Copy `.env.example` to `.env` and set `BUGHUNTER_LLM__MODEL` to a structured-output-capable model you have access to. The default provider is local Ollama. Start Ollama and install your chosen model before the smoke check.
 
@@ -37,4 +65,4 @@ uv run --locked mypy src tests
 uv run --locked pytest
 ```
 
-The tests use mock HTTP transports and temporary databases. They require no model downloads, API credentials, or paid calls.
+The unit tests use mock HTTP transports and temporary databases. Set `BUGHUNTER_TEST_DOCKER=1` after building the image to include the live ticket test. GitHub Actions runs that check on Python 3.13.

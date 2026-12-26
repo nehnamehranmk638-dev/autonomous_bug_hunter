@@ -1,0 +1,6 @@
+FROM python:3.13-slim
+RUN pip install --no-cache-dir pytest==8.4.2 pytest-json-report==1.5.0
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/repo:/repo/src HOME=/tmp
+WORKDIR /repo
+USER 65534:65534
+CMD ["sh", "-c", "python -m pytest -p no:cacheprovider --json-report --json-report-file=/tmp/report.json >/dev/null 2>&1; status=$?; cat /tmp/report.json; exit $status"]
