@@ -14,7 +14,31 @@ uv run bughunter run examples/tickets --function tickets.group_discount
 
 This selects the function to inspect. The model chooses whether to flag it, the input to try and the expected answer. The test writer must use the same call and expected result. Bug Hunter checks the test structure before Docker runs it three times. It permits three rewrites of a broken test. A consistent failure is a likely bug, subject to whether the proposed rule is correct.
 
-Phase 3 supports local Python projects and top-level synchronous functions with literal arguments and return values. The AI receives the selected code and the allowed context. Hosted providers receive that information over the network. All discovery runs are read-only.
+The CLI supports local Python projects and top-level synchronous functions with literal arguments and return values. The AI receives the selected code and the allowed context. Hosted providers receive that information over the network. The checkout stays unchanged.
+
+## Review a repair
+
+The command above defaults to `--dry-run`. Once a failure repeats three times, the sandbox records each existing pytest outcome on the untouched Python snapshot. Bug Hunter asks the model for the old and new lines, builds a unified diff and checks that only the target function's logic changed. Each proposal starts from the original snapshot. The new test must pass and every existing test must keep its previous outcome. A changed, missing or extra result rejects the repair. The model gets up to three attempts with feedback.
+
+For the ticket demo, check that `confirmed` and `fixed` both equal 1. Model answers vary. The bundled mistake stays in place so you can repeat the experiment. A verified repair means the checks passed on a disposable copy. Review the proposed change before using it.
+
+Open `.bughunter/runs/<run_id>/report.md` for links to the pull request preview, saved beside `fix.diff` and the regression test. The JSON report, SQLite records and JSONL events include the repair results. Each function has its own proposal. Runs with verification disabled skip repairs altogether.
+
+The sandbox copies Python files only. The original tests must run with the dependencies in the sandbox image. Missing dependencies, an empty test suite or collection errors stop the run. A patch must replace one contiguous block of at most 40 lines inside the selected function. Keep the run directory private because it contains code and test data.
+
+### Optional publishing
+
+Only use this with a local copy of **your own GitHub fork**. Set `BUGHUNTER_GITHUB_TOKEN` in the environment or an ignored `.env` file. The token must be able to read the repository, write contents and create pull requests. Then explicitly request publishing.
+
+```sh
+uv run bughunter run ./local-copy --function module.function --publish --fork LOGIN/REPOSITORY
+```
+
+Bug Hunter checks the authenticated owner, fork status and Python files on the default branch. The fork must contain the same regular, non-executable Python files as the local snapshot, with UTF-8 and LF line endings. It shows the proposal and asks for approval before writing. One branch and one commit contain both the repair and its test. The pull request targets the fork's own default branch. No automatic merge occurs.
+
+The approval prompt defaults to on. Setting `BUGHUNTER_PULL__REQUIRE_APPROVAL=false` explicitly opts out of the prompt for `--publish`. A normal dry run never contacts GitHub. Resume interrupted publishing with the same options and run ID to reuse a matching branch or pull request.
+
+### Run options
 
 - Omit `--function` to check up to three functions. Set `--top-k` to change the number. Selection uses source order pending risk ranking in Phase 5. Use `--selection random` for seeded sampling.
 - Choose `--grounding none`, `type_hints`, `docstring` or `docstring_and_tests` to control the evidence. The last option is the default.

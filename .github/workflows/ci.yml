@@ -42,7 +42,7 @@ jobs:
         env:
           BUGHUNTER_TEST_DOCKER: "1"
         run: uv run --locked pytest -v tests/test_sandbox_docker.py
-      - name: Replay the local model's ticket check in Docker
+      - name: Verify the ticket repair and pull request preview in Docker
         if: matrix.python-version == '3.13'
         env:
           BUGHUNTER_TEST_DOCKER: "1"

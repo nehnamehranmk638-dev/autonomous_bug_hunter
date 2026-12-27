@@ -75,7 +75,7 @@ def run_container(
 
 
 @contextmanager
-def snapshot(files: dict[str, str], test_source: str) -> Iterator[Path]:
+def snapshot(files: dict[str, str], test_source: str | None = None) -> Iterator[Path]:
     """Copy Python sources only. Never mount a working checkout or an environment file."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -95,19 +95,22 @@ def snapshot(files: dict[str, str], test_source: str) -> Iterator[Path]:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text, encoding="utf-8")
             target.chmod(0o644)
-        candidate = root / TEST_FILE
-        candidate.write_text(test_source, encoding="utf-8")
-        candidate.chmod(0o644)
+        if test_source is not None:
+            candidate = root / TEST_FILE
+            candidate.write_text(test_source, encoding="utf-8")
+            candidate.chmod(0o644)
         yield root
 
 
-def run_test(folder: Path, timeout: int = 10) -> Execution:
+def run_test(folder: Path, timeout: int = 10, *, suite: bool = False) -> Execution:
     """The image enforces the pytest deadline. Docker bounds the supervisor as well."""
     if not 1 <= timeout <= 300:
         raise ValueError("Choose a timeout from 1 to 300 seconds.")
     start = monotonic()
     try:
-        status, raw = run_container(folder, IMAGE, timeout + 3, [str(timeout), TEST_FILE])
+        status, raw = run_container(
+            folder, IMAGE, timeout + 3, [str(timeout), "." if suite else TEST_FILE]
+        )
     except TimeoutError:
         return Execution(
             stdout="",

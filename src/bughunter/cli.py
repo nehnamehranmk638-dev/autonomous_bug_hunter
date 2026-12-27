@@ -71,14 +71,19 @@ def run(
     top_k: Annotated[int, typer.Option(min=1)] = 3,
     budget_usd: Decimal | None = None,
     resume: str | None = None,
+    fork: Annotated[str | None, typer.Option(help="Owned fork as LOGIN/REPOSITORY.")] = None,
     dry_run: Annotated[
-        bool, typer.Option("--dry-run", help="Discovery only (always enabled).")
+        bool, typer.Option("--dry-run/--publish", help="Preview locally or publish to your fork.")
     ] = True,
 ) -> None:
     """Investigate Python logic bugs without modifying the project."""
     settings = _settings(config)
     overrides = {"grounding": grounding, "verification": verify, "target_selection": selection}
     try:
+        if fork is not None:
+            settings.pull = type(settings.pull).model_validate(
+                {**settings.pull.model_dump(), "fork": fork}
+            )
         experiment = settings.experiment.model_dump()
         experiment.update({key: value for key, value in overrides.items() if value is not None})
         settings.experiment = type(settings.experiment).model_validate(experiment)
@@ -97,6 +102,10 @@ def run(
                     top_k=top_k,
                     function=function,
                     resume=resume,
+                    publish=not dry_run,
+                    approve=lambda message: typer.confirm(
+                        message + "\nCreate this branch and pull request?", default=False, err=True
+                    ),
                 )
 
         report = asyncio.run(execute())

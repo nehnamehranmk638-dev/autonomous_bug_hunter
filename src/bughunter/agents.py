@@ -10,7 +10,7 @@ from bughunter.analysis.python import Function, Project, definitions
 from bughunter.config import Grounding
 from bughunter.llm import LLMClient, StructuredOutputError
 
-PROMPTS = {"hypothesize": "1", "write_test": "1"}
+PROMPTS = {"hypothesize": "1", "write_test": "1", "fix": "1"}
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2048)]
 
 

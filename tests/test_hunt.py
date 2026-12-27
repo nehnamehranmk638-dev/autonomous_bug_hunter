@@ -14,6 +14,7 @@ from bughunter.config import Settings
 from bughunter.hunt import Summary, hunt
 from bughunter.llm import client_for
 from bughunter.loop import Trial, run_plain
+from bughunter.regression import Regression
 from bughunter.sandbox.runner import SandboxError
 from bughunter.sandbox.validator import Verdict
 
@@ -232,12 +233,104 @@ def test_recorded_boolean_comparison_requires_a_real_boolean(
     assert report.results == {"tickets.py::group_discount": "refuted"}
 
 
+FIX = {"remove": "return count > 10", "add": "return count >= 10"}
+TARGET = "tickets.py::group_discount"
+
+
+@pytest.fixture
+def reproduced(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "bughunter.loop.verify",
+        lambda *args, **kwargs: Verdict(label="likely_bug", reason="failed", runs=[]),
+    )
+    monkeypatch.setattr("bughunter.regression.baseline", lambda *args: {"test_old": "passed"})
+
+
+def test_retry_then_dry_run_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reproduced: None
+) -> None:
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Dry runs must stay local")
+
+    monkeypatch.setattr("bughunter.pulls.Github", unexpected)
+
+    def check(files: dict[str, str], source: str, before: dict[str, str], *args: Any) -> Regression:
+        assert source == TEST["source"]
+        if "count >= 10" not in files["tickets.py"]:
+            return Regression(feedback="New test failed")
+        return Regression(passed=True, candidate_passed=True, outcomes=before)
+
+    monkeypatch.setattr("bughunter.regression.check", check)
+    replies: list[dict[str, Any]] = [
+        CLAIM,
+        TEST,
+        {"remove": "wrong", "add": "return 1"},
+        {**FIX, "add": "return False"},
+        FIX,
+    ]
+    report = run(tmp_path, replies)
+    assert report.budget.calls == 5 and report.fixed == 1
+    assert report.publications == {TARGET: "dry_run"}
+    review = tmp_path / "runs" / report.run_id / report.previews[TARGET]
+    assert "return count >= 10" in review.read_text(encoding="utf-8")
+    assert (review.parent / "fix.diff").is_file()
+    assert len(list(review.parent.glob("test_*.py"))) == 1
+    assert "return count > 10" in (DEMO / "tickets.py").read_text(encoding="utf-8")
+    resumed = run(tmp_path, [], resume=report.run_id)
+    assert resumed.fixed == 1 and resumed.previews == report.previews
+
+
+def test_stops_after_three_rejected_repairs(tmp_path: Path, reproduced: None) -> None:
+    replies: list[dict[str, Any]] = [CLAIM, TEST]
+    report = run(tmp_path, replies + [{"remove": "wrong", "add": "return 42"}] * 3)
+    assert report.status == "complete" and report.budget.calls == 5
+    assert report.confirmed == 1 and report.fixed == 0 and not report.previews
+    assert report.repairs == {TARGET: "bug confirmed, fix failed"}
+
+
+def test_resume_after_repair_before_regression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reproduced: None
+) -> None:
+    def unavailable(*args: Any) -> None:
+        raise SandboxError("Docker unavailable")
+
+    monkeypatch.setattr("bughunter.regression.check", unavailable)
+    first = run(tmp_path, [CLAIM, TEST, FIX])
+    assert first.status == "interrupted"
+    (tmp_path / "cache.db").unlink()
+    monkeypatch.setattr(
+        "bughunter.regression.check",
+        lambda *args: Regression(
+            passed=True, candidate_passed=True, outcomes={"test_old": "passed"}
+        ),
+    )
+    report = run(tmp_path, [], resume=first.run_id)
+    assert report.fixed == 1 and report.budget.calls == 3
+
+
+def test_publish_requires_explicit_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("BUGHUNTER_LLM__MODEL", "fixture")
+    result = CliRunner().invoke(app, ["run", str(DEMO), "--publish", "--fork", "me/demo"])
+    assert result.exit_code == 2 and "BUGHUNTER_GITHUB_TOKEN" in result.output
+
+
 @pytest.mark.skipif(os.getenv("BUGHUNTER_TEST_DOCKER") != "1", reason="requires sandbox image")
 def test_graph_with_live_docker(tmp_path: Path) -> None:
-    summary = run(tmp_path, recorded_responses())
+    fixture = Path(__file__).parent / "fixtures/repair.json"
+    summary = run(tmp_path, recorded_responses() + json.loads(fixture.read_text(encoding="utf-8")))
     assert summary.confirmed == 1 and summary.status == "complete", summary
     log = tmp_path / "runs" / summary.run_id / "events.jsonl"
     events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     record = next(e["payload"] for e in events if e["kind"] == "hypothesis")
     assert record["validator_label"] == "likely_bug"
     assert len(record["sandbox_result"]["runs"]) == 3
+    assert summary.fixed == 1 and summary.publications[TARGET] == "dry_run"
+    result = record["regression_result"]
+    assert len(result["baseline"]) == 4
+    assert result["attempts"][-1]["candidate_passed"]
+    assert result["baseline"] == result["attempts"][-1]["outcomes"]
+    assert "return count >= 10" in record["fix_diff"]
+    assert (log.parent / summary.previews[TARGET]).is_file()

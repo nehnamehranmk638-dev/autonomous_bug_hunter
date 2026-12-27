@@ -62,7 +62,7 @@ class RunLog:
         self._secrets = (
             [
                 key.get_secret_value()
-                for key in (settings.gemini_api_key, settings.openai_api_key)
+                for key in (settings.gemini_api_key, settings.openai_api_key, settings.github_token)
                 if key
             ]
             if settings
@@ -107,11 +107,11 @@ class RunLog:
                 event["payload"] for (line,) in rows if (event := json.loads(line))["kind"] == kind
             ]
 
-    def _redact(self, value: JsonValue) -> JsonValue:
+    def redact(self, value: JsonValue) -> JsonValue:
         if isinstance(value, dict):
-            return {k: self._redact(v) for k, v in value.items()}
+            return {k: self.redact(v) for k, v in value.items()}
         if isinstance(value, list):
-            return [self._redact(v) for v in value]
+            return [self.redact(v) for v in value]
         if isinstance(value, str):
             for secret in self._secrets:
                 value = value.replace(secret, "[redacted]")
@@ -122,7 +122,7 @@ class RunLog:
             "run_id": self.run_id,
             "time": datetime.now(UTC).isoformat(),
             "kind": kind,
-            "payload": self._redact(payload),
+            "payload": self.redact(payload),
         }
         line = json.dumps(event, ensure_ascii=False, allow_nan=False)
         with closing(sqlite3.connect(self.database)) as db, db:

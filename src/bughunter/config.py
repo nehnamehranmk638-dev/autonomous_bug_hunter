@@ -76,6 +76,12 @@ class ExperimentSettings(BaseModel):
     seed: int = 0
 
 
+class PullSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    fork: str | None = Field(default=None, pattern=r"^[\w-]+/[\w-][\w.-]*$")
+    require_approval: bool = True
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="BUGHUNTER_",
@@ -90,6 +96,10 @@ class Settings(BaseSettings):
     llm: LLMSettings
     budget: BudgetLimits = Field(default_factory=BudgetLimits)
     experiment: ExperimentSettings = Field(default_factory=ExperimentSettings)
+    pull: PullSettings = Field(default_factory=PullSettings)
+    github_token: SecretStr | None = Field(
+        default=None, validation_alias="BUGHUNTER_GITHUB_TOKEN", exclude=True, repr=False
+    )
     cache_path: Path = Path(".bughunter/llm-cache.sqlite3")
     gemini_api_key: SecretStr | None = Field(
         default=None, validation_alias="GEMINI_API_KEY", exclude=True, repr=False
@@ -128,7 +138,12 @@ def load_settings(path: Path | None = None, *, env_file: Path = Path(".env")) ->
     if path is not None:
         with path.open("rb") as stream:
             options = tomllib.load(stream)
-        if {"gemini_api_key", "openai_api_key"}.intersection(key.lower() for key in options):
+        if {
+            "gemini_api_key",
+            "openai_api_key",
+            "github_token",
+            "bughunter_github_token",
+        }.intersection(key.lower() for key in options):
             raise ValueError("provide API keys through environment variables or .env")
     return Settings(_env_file=env_file, **options)
 

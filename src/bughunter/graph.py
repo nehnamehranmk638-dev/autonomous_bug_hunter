@@ -1,16 +1,27 @@
 """Checkpoint a separate discovery loop for each selected function."""
 
+from collections.abc import Callable
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.graph import END, START, StateGraph
 
+from bughunter import pulls, regression, repair
+from bughunter.config import Settings
+from bughunter.logging import RunLog
 from bughunter.loop import Trial, needs_test
 from bughunter.state import HuntState
 
 
-async def run_graph(trial: Trial, saver: AsyncSqliteSaver) -> HuntState:
+async def run_graph(
+    trial: Trial,
+    saver: AsyncSqliteSaver,
+    log: RunLog,
+    settings: Settings,
+    publish: bool,
+    approve: Callable[[str], bool] | None,
+) -> HuntState:
     """Resume the pending step or return the saved outcome of a finished target."""
     budget = trial.client.budget
 
@@ -31,7 +42,60 @@ async def run_graph(trial: Trial, saver: AsyncSqliteSaver) -> HuntState:
         return checked.model_dump(mode="json")
 
     def route(state: HuntState) -> str:
+        if state.verdict and state.verdict.label == "likely_bug":
+            return "baseline"
         return "write_test" if needs_test(state) else END
+
+    def baseline(state: HuntState) -> dict[str, Any]:
+        budget.time_remaining()
+        state.baseline = regression.baseline(trial.project.files, budget.time_remaining)
+        return state.model_dump(mode="json")
+
+    async def fix(state: HuntState) -> dict[str, Any]:
+        budget.time_remaining()
+        assert state.source
+        feedback = state.checks[-1].feedback if state.checks else ""
+        if state.diff:
+            feedback += "\nPrevious rejected diff:\n" + state.diff
+        state.diff = await repair.suggest(
+            trial.client, trial.target, state.source, len(state.checks) + 1, feedback
+        )
+        if log.redact(state.diff) != state.diff:
+            state.diff = ""
+        return state.model_dump(mode="json")
+
+    def check_fix(state: HuntState) -> dict[str, Any]:
+        budget.time_remaining()
+        assert state.diff is not None and state.source and state.baseline
+        files = trial.project.files.copy()
+        try:
+            path = trial.target.path
+            files[path] = repair.apply_patch(files[path], trial.target, state.diff)
+        except ValueError as error:
+            outcome = regression.Regression(feedback=str(error))
+        else:
+            outcome = regression.check(files, state.source, state.baseline, budget.time_remaining)
+        state.checks.append(outcome)
+        return state.model_dump(mode="json")
+
+    def after_check(state: HuntState) -> str:
+        if state.checks[-1].passed:
+            return "open_pr"
+        return "fix" if len(state.checks) < 3 else END
+
+    def open_pr(state: HuntState) -> dict[str, Any]:
+        budget.time_remaining()
+        pulls.review(
+            state,
+            trial.project,
+            trial.target,
+            log,
+            settings,
+            publish,
+            approve,
+            budget.time_remaining,
+        )
+        return state.model_dump(mode="json")
 
     builder = StateGraph(HuntState)
     builder.add_node("hypothesize", propose)
@@ -41,6 +105,14 @@ async def run_graph(trial: Trial, saver: AsyncSqliteSaver) -> HuntState:
     builder.add_conditional_edges("hypothesize", route)
     builder.add_edge("write_test", "validate")
     builder.add_conditional_edges("validate", route)
+    builder.add_node("baseline", baseline)
+    builder.add_node("fix", fix)
+    builder.add_node("regression", check_fix)
+    builder.add_node("open_pr", open_pr)
+    builder.add_edge("baseline", "fix")
+    builder.add_edge("fix", "regression")
+    builder.add_conditional_edges("regression", after_check)
+    builder.add_edge("open_pr", END)
     graph = builder.compile(checkpointer=saver)
     config: RunnableConfig = {"configurable": {"thread_id": trial.target.function_id}}
     saved = await graph.aget_state(config)

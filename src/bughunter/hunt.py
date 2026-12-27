@@ -2,6 +2,7 @@
 
 import random
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +19,7 @@ from bughunter.llm import BudgetExceeded, LLMClient, LLMProviderError, Structure
 from bughunter.llm.budget import BudgetSnapshot
 from bughunter.logging import HypothesisRecord, RunLog
 from bughunter.loop import Trial
+from bughunter.pulls import PublishError
 from bughunter.sandbox.runner import SandboxError
 from bughunter.state import HuntState
 
@@ -33,6 +35,9 @@ class Summary(BaseModel):
     cost_per_confirmed_bug: Decimal | None
     budget: BudgetSnapshot
     results: dict[str, str]
+    repairs: dict[str, str]
+    previews: dict[str, str]
+    publications: dict[str, str]
 
 
 def targets(
@@ -61,6 +66,7 @@ def _record(trial: Trial, state: HuntState, log: RunLog) -> None:
     now = trial.client.budget.snapshot()
     evidence = {
         "reason": state.verdict.reason,
+        "actual": state.verdict.actual,
         "attempts": state.attempt,
         "runs": [
             run.model_dump(mode="json", exclude={"stdout", "stderr", "report"})
@@ -75,6 +81,16 @@ def _record(trial: Trial, state: HuntState, log: RunLog) -> None:
             generated_test=state.source,
             sandbox_result=evidence,
             validator_label=state.verdict.label,
+            fix_diff=state.diff,
+            regression_result={
+                "status": "verified" if state.checks[-1].passed else "bug confirmed, fix failed",
+                "baseline": state.baseline,
+                "attempts": [check.model_dump(mode="json") for check in state.checks],
+                "preview": state.preview,
+                "publication": state.publication,
+            }
+            if state.checks
+            else None,
             tokens=now.tokens - state.before.tokens,
             cost_usd=now.cost_usd - state.before.cost_usd,
             latency_seconds=max(0.0, now.elapsed_seconds - state.before.elapsed_seconds),
@@ -100,6 +116,11 @@ def _report(log: RunLog, summary: Summary) -> None:
     if summary.cost_per_confirmed_bug is not None:
         lines.extend([f"Cost per reproduced bug in USD — {summary.cost_per_confirmed_bug}", ""])
     lines.extend(f"- {name} — {label}" for name, label in summary.results.items())
+    for name, result in summary.repairs.items():
+        lines.append(f"- {name} — repair {result}")
+        if name in summary.previews:
+            lines.append(f"  - [Review proposed changes]({summary.previews[name]})")
+            lines.append(f"  - Publication — {summary.publications[name]}")
     for filename, text in (
         ("report.md", "\n".join(lines) + "\n"),
         ("report.json", summary.model_dump_json(indent=2)),
@@ -118,10 +139,17 @@ async def hunt(
     function: str | None = None,
     resume: str | None = None,
     root: Path = Path(".bughunter"),
+    publish: bool = False,
+    approve: Callable[[str], bool] | None = None,
 ) -> Summary:
+    if publish and not (
+        settings.github_token and settings.pull.fork and settings.experiment.verification
+    ):
+        raise ValueError("--publish requires verification, --fork and BUGHUNTER_GITHUB_TOKEN.")
     selected = targets(project, settings, top_k, function)
     flags: dict[str, JsonValue] = {
         "source_sha256": project.digest(),
+        "publish": publish,
         "top_k": top_k,
         "function": function,
         "targets": [f.function_id for f in selected],
@@ -136,11 +164,17 @@ async def hunt(
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError:
             raise ValueError("This run is already active or its lock is unavailable.") from None
-        return await _continue_run(log, project, selected, settings, client)
+        return await _continue_run(log, project, selected, settings, client, publish, approve)
 
 
 async def _continue_run(
-    log: RunLog, project: Project, selected: list[Function], settings: Settings, client: LLMClient
+    log: RunLog,
+    project: Project,
+    selected: list[Function],
+    settings: Settings,
+    client: LLMClient,
+    publish: bool,
+    approve: Callable[[str], bool] | None,
 ) -> Summary:
     client.budget.track(log.directory / "budget.json")
     results = {str(e["function_id"]): str(e["validator_label"]) for e in log.events("hypothesis")}
@@ -154,7 +188,7 @@ async def _continue_run(
                     continue
                 client.budget.time_remaining()
                 trial = Trial(project, target, settings.experiment, client)
-                state = await run_graph(trial, saver)
+                state = await run_graph(trial, saver, log, settings, publish, approve)
                 client.budget.save()
                 _record(trial, state, log)
                 results[target.function_id] = (
@@ -162,11 +196,20 @@ async def _continue_run(
                 )
     except BudgetExceeded as error:
         status, reason = "budget_exceeded", str(error)
-    except (LLMProviderError, StructuredOutputError, SandboxError) as error:
+    except (LLMProviderError, StructuredOutputError, SandboxError, PublishError) as error:
         status, reason = "interrupted", str(error)
     client.budget.save()
     budget = client.budget.snapshot()
     confirmed = list(results.values()).count("likely_bug")
+    repairs, previews, publications = {}, {}, {}
+    for event in log.events("hypothesis"):
+        key = str(event["function_id"])
+        repair = event.get("regression_result")
+        if isinstance(repair, dict):
+            repairs[key] = str(repair["status"])
+            if repair["preview"]:
+                previews[key] = str(repair["preview"])
+                publications[key] = str(repair["publication"])
     summary = Summary(
         run_id=log.run_id,
         status=status,
@@ -174,6 +217,10 @@ async def _continue_run(
         functions_scanned=len(results),
         hypotheses=sum(label != "no_hypothesis" for label in results.values()),
         confirmed=confirmed,
+        fixed=list(repairs.values()).count("verified"),
+        repairs=repairs,
+        previews=previews,
+        publications=publications,
         cost_per_confirmed_bug=budget.cost_usd / confirmed if confirmed else None,
         budget=budget,
         results=results,

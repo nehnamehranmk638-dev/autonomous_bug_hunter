@@ -27,6 +27,7 @@ class Verdict(BaseModel):
     label: Label
     reason: str
     runs: list[Execution]
+    actual: str | None = None
 
     def should_rewrite(self, retries_used: int) -> bool:
         return self.label == "broken_test" and 0 <= retries_used < MAX_REWRITES
@@ -128,7 +129,15 @@ def validate(runs: list[Execution], source: str, expected: str) -> Verdict:
     if len(set(observations)) != 1:
         return Verdict(label="flaky", reason="Results differed across three runs.", runs=runs)
     label, reason, _ = observations[0]
-    return Verdict(label=label, reason=reason, runs=runs)
+    actual = None
+    if label == "likely_bug":
+        # Retain only a simple scalar, never the full exception or captured output.
+        failure = Report.model_validate(runs[0].report).tests[0].failures["call"]
+        value = re.match(
+            r"assert (True|False|None|-?\d{1,24}(?:\.\d{1,24})?) (?:is|==) ", failure.message
+        )
+        actual = value.group(1) if value else None
+    return Verdict(label=label, reason=reason, runs=runs, actual=actual)
 
 
 def verify(

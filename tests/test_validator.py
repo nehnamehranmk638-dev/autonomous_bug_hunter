@@ -47,6 +47,8 @@ def sample(
 
 def test_only_a_matching_assertion_is_evidence() -> None:
     failures = [sample()] * 3
+    assert validate(failures, SOURCE, EXPECTED).actual == "False"
+    assert validate([sample(message="private")] * 3, SOURCE, EXPECTED).actual is None
     assert validate(failures, SOURCE, "group_discount( 10 ) is True").label == "likely_bug"
     assert validate(failures, SOURCE, "group_discount(11) is True").label == "review"
     assert validate(failures, SOURCE + "    assert False\n", EXPECTED).label == "review"

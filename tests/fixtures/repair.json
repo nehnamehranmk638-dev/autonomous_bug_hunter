@@ -1,0 +1,6 @@
+[
+  {
+    "remove": "[def group_discount(count: int) -> bool:\n    \"\"\"Give a discount to groups of ten or more.\"\"\"\n    return count > 10]",
+    "add": "[def group_discount(count: int) -> bool:\n    \"\"\"Give a discount to groups of ten or more.\"\"\"\n    return count >= 10"
+  }
+]
