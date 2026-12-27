@@ -1,6 +1,5 @@
 """Run selected targets serially with one shared budget and durable results."""
 
-import random
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -12,6 +11,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from pydantic import BaseModel, JsonValue
 
 from bughunter.agents import PROMPTS
+from bughunter.analysis import risk
 from bughunter.analysis.python import Function, Project
 from bughunter.config import Settings
 from bughunter.graph import run_graph
@@ -40,25 +40,7 @@ class Summary(BaseModel):
     publications: dict[str, str]
 
 
-def targets(
-    project: Project, settings: Settings, top_k: int, function: str | None
-) -> list[Function]:
-    choices = [
-        f
-        for f in project.functions
-        if "." not in f.function_id.split("::", 1)[1]
-        and not f.signature.startswith("async ")
-        and all(part.isidentifier() for part in f.qualified_name.split("."))
-        and (function is None or f.qualified_name == function)
-    ]
-    if not choices:
-        raise ValueError("No matching top-level synchronous function.")
-    if settings.experiment.target_selection == "random":
-        random.Random(settings.experiment.seed).shuffle(choices)
-    return choices[:top_k]
-
-
-def _record(trial: Trial, state: HuntState, log: RunLog) -> None:
+def record_trial(trial: Trial, state: HuntState, log: RunLog) -> None:
     if state.hypothesis is None:
         log.record("no_hypothesis", {"function_id": trial.target.function_id})
         return
@@ -67,6 +49,7 @@ def _record(trial: Trial, state: HuntState, log: RunLog) -> None:
     evidence = {
         "reason": state.verdict.reason,
         "actual": state.verdict.actual,
+        "skeptic": state.challenge.model_dump(mode="json") if state.challenge else None,
         "attempts": state.attempt,
         "runs": [
             run.model_dump(mode="json", exclude={"stdout", "stderr", "report"})
@@ -139,6 +122,7 @@ async def hunt(
     function: str | None = None,
     resume: str | None = None,
     root: Path = Path(".bughunter"),
+    repo: Path | None = None,
     publish: bool = False,
     approve: Callable[[str], bool] | None = None,
 ) -> Summary:
@@ -146,16 +130,19 @@ async def hunt(
         settings.github_token and settings.pull.fork and settings.experiment.verification
     ):
         raise ValueError("--publish requires verification, --fork and BUGHUNTER_GITHUB_TOKEN.")
-    selected = targets(project, settings, top_k, function)
+    choices = [
+        f
+        for f in project.functions
+        if risk.eligible(f) and (function is None or f.qualified_name == function)
+    ]
+    if not choices:
+        raise ValueError("No matching top-level synchronous function.")
     flags: dict[str, JsonValue] = {
         "source_sha256": project.digest(),
         "publish": publish,
         "top_k": top_k,
         "function": function,
-        "targets": [f.function_id for f in selected],
-        "selection": "random"
-        if settings.experiment.target_selection == "random"
-        else "source_order",
+        "selection": settings.experiment.target_selection,
     }
     log = RunLog("run", root=root, settings=settings, flags=flags, prompts=PROMPTS, resume=resume)
     # An exclusive transaction is released automatically if the process crashes.
@@ -164,17 +151,21 @@ async def hunt(
             lock.execute("BEGIN EXCLUSIVE")
         except sqlite3.OperationalError:
             raise ValueError("This run is already active or its lock is unavailable.") from None
-        return await _continue_run(log, project, selected, settings, client, publish, approve)
+        return await _continue_run(
+            log, project, choices, settings, client, publish, approve, repo, top_k
+        )
 
 
 async def _continue_run(
     log: RunLog,
     project: Project,
-    selected: list[Function],
+    choices: list[Function],
     settings: Settings,
     client: LLMClient,
     publish: bool,
     approve: Callable[[str], bool] | None,
+    repo: Path | None,
+    top_k: int,
 ) -> Summary:
     client.budget.track(log.directory / "budget.json")
     results = {str(e["function_id"]): str(e["validator_label"]) for e in log.events("hypothesis")}
@@ -182,6 +173,26 @@ async def _continue_run(
     status: Literal["complete", "budget_exceeded", "interrupted"] = "complete"
     reason = None
     try:
+        saved = log.events("selection")
+        if saved:
+            by_id = {f.function_id: f for f in choices}
+            ids = saved[0]["targets"]
+            assert isinstance(ids, list)
+            selected = [by_id[str(key)] for key in ids]
+        else:
+            risks = {}
+            if settings.experiment.target_selection == "risk_ranked" and len(choices) > 1:
+                risks = risk.rank(
+                    project, repo, min(30, max(1, int(client.budget.time_remaining())))
+                )
+            selected = risk.select(choices, settings.experiment, risks, top_k)
+            log.record(
+                "selection",
+                {
+                    "targets": [f.function_id for f in selected],
+                    "scores": {key: item.model_dump(mode="json") for key, item in risks.items()},
+                },
+            )
         async with AsyncSqliteSaver.from_conn_string(str(log.directory / "steps.sqlite3")) as saver:
             for target in selected:
                 if target.function_id in results:
@@ -190,7 +201,7 @@ async def _continue_run(
                 trial = Trial(project, target, settings.experiment, client)
                 state = await run_graph(trial, saver, log, settings, publish, approve)
                 client.budget.save()
-                _record(trial, state, log)
+                record_trial(trial, state, log)
                 results[target.function_id] = (
                     state.verdict.label if state.verdict else "no_hypothesis"
                 )

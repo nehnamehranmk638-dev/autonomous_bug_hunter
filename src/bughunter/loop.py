@@ -16,6 +16,8 @@ class Trial:
     target: Function
     experiment: ExperimentSettings
     client: LLMClient
+    # Evaluation can compare repairs to the original suite without revealing it to the model.
+    reference: Project | None = None
 
     async def propose(self, state: HuntState) -> HuntState:
         self.client.budget.time_remaining()
@@ -24,6 +26,16 @@ class Trial:
         )
         if state.hypothesis and not self.experiment.verification:
             state.verdict = Verdict(label="unverified", reason="Verification disabled.", runs=[])
+        return state
+
+    async def critique(self, state: HuntState) -> HuntState:
+        self.client.budget.time_remaining()
+        assert state.hypothesis
+        state.challenge = await agents.challenge(
+            self.client, self.project, self.target, self.experiment.grounding, state.hypothesis
+        )
+        if state.challenge.reject:
+            state.verdict = Verdict(label="rejected", reason="Rejected by skeptic.", runs=[])
         return state
 
     async def write(self, state: HuntState) -> HuntState:
@@ -66,6 +78,8 @@ def needs_test(state: HuntState) -> bool:
 async def run_plain(trial: Trial) -> HuntState:
     """Reference implementation for checking graph behavior without checkpoint storage."""
     state = await trial.propose(HuntState(before=trial.client.budget.snapshot()))
+    if trial.experiment.skeptic and state.hypothesis:
+        state = await trial.critique(state)
     while needs_test(state):
         state = trial.check(await trial.write(state))
     return state

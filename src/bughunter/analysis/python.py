@@ -126,7 +126,11 @@ def _describe(path: str, name: str, node: Definition, source: str, imports: list
 
 def analyze(root: Path) -> Project:
     """Resolve direct local calls, imported aliases and self/cls methods."""
-    files = _sources(root)
+    return analyze_files(_sources(root))
+
+
+def analyze_files(files: dict[str, str]) -> Project:
+    """Rebuild function sources and test references from a case's visible files."""
     functions: dict[str, Function] = {}
     pending = []
     for path, source in files.items():

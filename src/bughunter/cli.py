@@ -6,13 +6,16 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import UUID
 
 import httpx
 import typer
+import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from bughunter.analysis.python import analyze
 from bughunter.config import Settings, describe_settings_error, load_settings
+from bughunter.evaluation import Evaluation, evaluate, load_grid
 from bughunter.hunt import Summary, hunt
 from bughunter.llm import BudgetExceeded, LLMProviderError, StructuredOutputError, client_for
 from bughunter.llm.budget import BudgetSnapshot
@@ -58,6 +61,48 @@ def check_config(config: ConfigPath = None) -> None:
     typer.echo(_settings(config).model_dump_json(indent=2))
 
 
+@app.command("eval")
+def evaluate_command(
+    config: Annotated[Path, typer.Option("--config", help="Experiment YAML file.")],
+    settings_file: Annotated[
+        Path | None, typer.Option("--settings", help="Model and budget TOML.")
+    ] = None,
+) -> None:
+    """Compare experiment arms on paired mutations and controls without publishing."""
+    settings = _settings(settings_file)
+    try:
+        grid = load_grid(config)
+
+        async def execute() -> Evaluation:
+            async with httpx.AsyncClient() as http:
+                return await evaluate(grid, settings, client_for(settings, http))
+
+        report = asyncio.run(execute())
+    except ValidationError as error:
+        typer.echo(describe_settings_error(error), err=True)
+        raise typer.Exit(2) from None
+    except (OSError, sqlite3.Error, SyntaxError, yaml.YAMLError):
+        typer.echo("Check the YAML, project, manifest and output paths.", err=True)
+        raise typer.Exit(2) from None
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(report.model_dump_json(indent=2))
+    if report.status != "complete":
+        raise typer.Exit(1)
+
+
+@app.command("report")
+def report_command(run_id: UUID) -> None:
+    """Display a saved discovery or evaluation report without contacting the model."""
+    path = Path(".bughunter/runs") / run_id.hex / "report.md"
+    try:
+        typer.echo(path.read_text(encoding="utf-8"))
+    except OSError:
+        typer.echo("No report available for this run.", err=True)
+        raise typer.Exit(1) from None
+
+
 @app.command()
 def run(
     repo: Path,
@@ -67,6 +112,7 @@ def run(
     ] = None,
     grounding: str | None = None,
     verify: Annotated[bool | None, typer.Option("--verify/--no-verify")] = None,
+    skeptic: Annotated[bool | None, typer.Option("--skeptic/--no-skeptic")] = None,
     selection: str | None = None,
     top_k: Annotated[int, typer.Option(min=1)] = 3,
     budget_usd: Decimal | None = None,
@@ -78,7 +124,12 @@ def run(
 ) -> None:
     """Investigate Python logic bugs without modifying the project."""
     settings = _settings(config)
-    overrides = {"grounding": grounding, "verification": verify, "target_selection": selection}
+    overrides = {
+        "grounding": grounding,
+        "verification": verify,
+        "target_selection": selection,
+        "skeptic": skeptic,
+    }
     try:
         if fork is not None:
             settings.pull = type(settings.pull).model_validate(
@@ -102,6 +153,7 @@ def run(
                     top_k=top_k,
                     function=function,
                     resume=resume,
+                    repo=repo,
                     publish=not dry_run,
                     approve=lambda message: typer.confirm(
                         message + "\nCreate this branch and pull request?", default=False, err=True

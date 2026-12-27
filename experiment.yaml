@@ -1,0 +1,10 @@
+# Two conditions, each with the same 20 functions and their clean controls.
+repo: examples/park
+grounding: [docstring_and_tests]
+verification: [false, true]
+selection: [risk_ranked]
+skeptic: [false]
+repeats: 1
+seed: 7
+top_k: 20
+bootstrap_samples: 1000

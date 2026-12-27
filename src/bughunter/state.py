@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, Field
 
-from bughunter.agents import Hypothesis
+from bughunter.agents import Challenge, Hypothesis
 from bughunter.llm.budget import BudgetSnapshot
 from bughunter.regression import Regression
 from bughunter.sandbox.validator import Verdict
@@ -11,6 +11,7 @@ from bughunter.sandbox.validator import Verdict
 class HuntState(BaseModel):
     before: BudgetSnapshot
     hypothesis: Hypothesis | None = None
+    challenge: Challenge | None = None
     source: str | None = None
     attempt: int = 0
     verdict: Verdict | None = None

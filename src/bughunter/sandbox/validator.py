@@ -10,7 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from bughunter.llm import BudgetExceeded
 from bughunter.sandbox.runner import TEST_FILE, Execution, run_test, snapshot
 
-Label = Literal["likely_bug", "refuted", "broken_test", "flaky", "timeout", "review", "unverified"]
+Label = Literal[
+    "likely_bug", "refuted", "broken_test", "flaky", "timeout", "review", "unverified", "rejected"
+]
 BROKEN = {
     "NameError",
     "ImportError",

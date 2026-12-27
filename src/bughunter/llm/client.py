@@ -51,6 +51,7 @@ class LLMClient(ABC):
         self._cache = ResponseCache(settings.cache_path)
         self._http = http
         self._credentials = settings
+        self.cache_namespace = ""
 
     def _base_url(self, default: str) -> str:
         return str(self.settings.base_url or default).rstrip("/")
@@ -69,6 +70,8 @@ class LLMClient(ABC):
         json_schema = schema.model_json_schema()
         request = self._request(prompt, json_schema)
         key = cache_key(self.settings.provider, request.url, request.body)
+        if self.cache_namespace:
+            key = self.cache_namespace + "/" + key
         cached = self._cache.get(key)
         if cached is not None:
             try:

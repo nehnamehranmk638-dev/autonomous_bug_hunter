@@ -146,6 +146,34 @@ def test_multiple_targets_share_a_single_budget(tmp_path: Path) -> None:
     assert report.functions_scanned == report.budget.calls == 2
 
 
+def test_skeptic_rejects_before_test_and_records_decision(tmp_path: Path) -> None:
+    report = run(
+        tmp_path, [CLAIM, {"reject": True, "reason": "unsupported"}], experiment={"skeptic": True}
+    )
+    assert report.results == {"tickets.py::group_discount": "rejected"}
+    assert report.budget.calls == 2 and report.confirmed == 0
+    lines = (
+        (tmp_path / "runs" / report.run_id / "events.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    case = next(
+        json.loads(line)["payload"] for line in lines if json.loads(line)["kind"] == "hypothesis"
+    )
+    assert case["generated_test"] is None
+    assert case["sandbox_result"]["skeptic"]["reason"] == "unsupported"
+
+
+def test_skeptic_cannot_confirm_a_claim_on_its_own(tmp_path: Path) -> None:
+    report = run(
+        tmp_path,
+        [CLAIM, {"reject": False, "reason": "plausible"}],
+        experiment={"skeptic": True, "verification": False},
+    )
+    assert report.results == {"tickets.py::group_discount": "unverified"}
+    assert report.confirmed == 0 and report.budget.calls == 2
+
+
 def test_verification_disabled_and_no_claim_skip_test_writing(tmp_path: Path) -> None:
     unchecked = run(tmp_path, [CLAIM], experiment={"verification": False})
     assert list(unchecked.results.values()) == ["unverified"]

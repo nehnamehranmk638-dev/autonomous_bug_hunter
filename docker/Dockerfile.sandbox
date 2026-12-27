@@ -1,5 +1,5 @@
 FROM python:3.13-slim
-RUN pip install --no-cache-dir pytest==8.4.2 pytest-json-report==1.5.0
+RUN pip install --no-cache-dir pytest==8.4.2 pytest-json-report==1.5.0 coverage==7.10.7
 COPY supervise.py evidence.py /opt/bughunter/
 ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 WORKDIR /repo

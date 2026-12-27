@@ -21,12 +21,16 @@ async def run_graph(
     settings: Settings,
     publish: bool,
     approve: Callable[[str], bool] | None,
+    thread_id: str | None = None,
 ) -> HuntState:
     """Resume the pending step or return the saved outcome of a finished target."""
     budget = trial.client.budget
 
     async def propose(state: HuntState) -> dict[str, Any]:
         return (await trial.propose(state)).model_dump(mode="json")
+
+    async def skeptic(state: HuntState) -> dict[str, Any]:
+        return (await trial.critique(state)).model_dump(mode="json")
 
     async def write(state: HuntState) -> dict[str, Any]:
         return (await trial.write(state)).model_dump(mode="json")
@@ -42,19 +46,24 @@ async def run_graph(
         return checked.model_dump(mode="json")
 
     def route(state: HuntState) -> str:
+        if trial.experiment.skeptic and state.hypothesis and state.challenge is None:
+            return "skeptic"
         if state.verdict and state.verdict.label == "likely_bug":
             return "baseline"
         return "write_test" if needs_test(state) else END
 
     def baseline(state: HuntState) -> dict[str, Any]:
         budget.time_remaining()
-        state.baseline = regression.baseline(trial.project.files, budget.time_remaining)
+        original = trial.reference or trial.project
+        state.baseline = regression.baseline(original.files, budget.time_remaining)
         return state.model_dump(mode="json")
 
     async def fix(state: HuntState) -> dict[str, Any]:
         budget.time_remaining()
         assert state.source
         feedback = state.checks[-1].feedback if state.checks else ""
+        if trial.reference and state.checks and state.checks[-1].candidate_passed:
+            feedback = "A held-out regression check failed."
         if state.diff:
             feedback += "\nPrevious rejected diff:\n" + state.diff
         state.diff = await repair.suggest(
@@ -67,10 +76,10 @@ async def run_graph(
     def check_fix(state: HuntState) -> dict[str, Any]:
         budget.time_remaining()
         assert state.diff is not None and state.source and state.baseline
-        files = trial.project.files.copy()
+        files = (trial.reference or trial.project).files.copy()
         try:
             path = trial.target.path
-            files[path] = repair.apply_patch(files[path], trial.target, state.diff)
+            files[path] = repair.apply_patch(trial.project.files[path], trial.target, state.diff)
         except ValueError as error:
             outcome = regression.Regression(feedback=str(error))
         else:
@@ -80,7 +89,7 @@ async def run_graph(
 
     def after_check(state: HuntState) -> str:
         if state.checks[-1].passed:
-            return "open_pr"
+            return END if trial.reference else "open_pr"
         return "fix" if len(state.checks) < 3 else END
 
     def open_pr(state: HuntState) -> dict[str, Any]:
@@ -99,6 +108,8 @@ async def run_graph(
 
     builder = StateGraph(HuntState)
     builder.add_node("hypothesize", propose)
+    builder.add_node("skeptic", skeptic)
+    builder.add_conditional_edges("skeptic", route)
     builder.add_node("write_test", write)
     builder.add_node("validate", validate)
     builder.add_edge(START, "hypothesize")
@@ -114,7 +125,7 @@ async def run_graph(
     builder.add_conditional_edges("regression", after_check)
     builder.add_edge("open_pr", END)
     graph = builder.compile(checkpointer=saver)
-    config: RunnableConfig = {"configurable": {"thread_id": trial.target.function_id}}
+    config: RunnableConfig = {"configurable": {"thread_id": thread_id or trial.target.function_id}}
     saved = await graph.aget_state(config)
     if saved.values and not saved.next:
         return HuntState.model_validate(saved.values)

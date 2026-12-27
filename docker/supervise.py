@@ -27,8 +27,10 @@ def main() -> int:
         "evidence",
         "--json-report",
         f"--json-report-file={report_file}",
-        test_file,
+        "." if test_file == "coverage" else test_file,
     ]
+    if test_file == "coverage":
+        command[1:1] = ["-m", "coverage", "run", "--data-file=/tmp/.coverage", "--source=/repo"]
     start = time.monotonic()
     timed_out = False
     with TemporaryFile() as stdout, TemporaryFile() as stderr:
@@ -52,6 +54,14 @@ def main() -> int:
                     raw = stream.read(REPORT_LIMIT + 1)
                 if len(raw) <= REPORT_LIMIT:
                     report = json.loads(raw)
+                    if test_file == "coverage":
+                        from coverage import Coverage
+
+                        data = Coverage(data_file="/tmp/.coverage", source=["/repo"])
+                        data.load()
+                        output = Path("/tmp/coverage.json")
+                        data.json_report(outfile=str(output))
+                        report["coverage"] = json.loads(output.read_bytes())["files"]
             except (ValueError, OSError):
                 pass
         stdout.seek(0)

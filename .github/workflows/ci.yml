@@ -47,3 +47,8 @@ jobs:
         env:
           BUGHUNTER_TEST_DOCKER: "1"
         run: uv run --locked pytest -v tests/test_hunt.py::test_graph_with_live_docker
+      - name: Measure coverage and check the 20-function pilot with scripted replies
+        if: matrix.python-version == '3.13'
+        env:
+          BUGHUNTER_TEST_DOCKER: "1"
+        run: uv run --locked pytest -vs tests/test_risk.py::test_measures_real_coverage tests/test_evaluation.py::test_docker_pilot

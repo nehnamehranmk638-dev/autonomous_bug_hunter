@@ -40,12 +40,13 @@ The approval prompt defaults to on. Setting `BUGHUNTER_PULL__REQUIRE_APPROVAL=fa
 
 ### Run options
 
-- Omit `--function` to check up to three functions. Set `--top-k` to change the number. Selection uses source order pending risk ranking in Phase 5. Use `--selection random` for seeded sampling.
+- Omit `--function` to check up to three functions. Set `--top-k` to change the number. The default `--selection risk_ranked` checks higher scores first. Use `--selection random` for seeded sampling.
+- Add `--skeptic` for a second model call that challenges each guess using the same allowed clues. Rejected guesses stop before test generation. The default is off. See the recorded decision in the hypothesis event.
 - Choose `--grounding none`, `type_hints`, `docstring` or `docstring_and_tests` to control the evidence. The last option is the default.
 - Use `--no-verify` to collect ideas without test generation or Docker. Those ideas are labeled `unverified`.
 - Add `--resume RUN_ID` to the original command after an interruption. Use the same source and settings. Each run saves its steps and usage under `.bughunter/runs/RUN_ID/`. Completed functions are skipped on resume. Unfinished calls retain their estimated charges.
 
-Read `report.md` for the summary or `events.jsonl` for individual claims and tests. The model can return no proposal. Only matching, repeated assertion failures contribute to the reproduced count. Automatic fixes come in Phase 4.
+Read `report.md` for the summary or `events.jsonl` for individual claims and tests. The model can return no proposal. Only matching, repeated assertion failures contribute to the reproduced count. A repair must also pass the new test and preserve the original suite's outcomes.
 
 ## Try the ticket counter
 
@@ -111,7 +112,45 @@ uv run bughunter llm-smoke "What is an off-by-one error?"
 
 The CLI accepts `--config /path/to/settings.toml`. Precedence is process environment, then `.env`, then TOML, then defaults. TOML sections are `[llm]`, `[llm.pricing]`, `[budget]`, and `[experiment]`. Set `cache_path` at the top level to override the default `.bughunter/llm-cache.sqlite3`.
 
-The experiment settings accept `grounding` (`none`, `type_hints`, `docstring`, `docstring_and_tests`), `verification` (true or false), `target_selection` (`risk_ranked` or `random`), and an integer `seed`.
+The experiment settings accept `grounding` (`none`, `type_hints`, `docstring`, `docstring_and_tests`), `verification` and `skeptic` (true or false), `target_selection` (`risk_ranked` or `random`), and an integer `seed`.
+
+## Choosing functions
+
+For ranked searches with several candidates, the score starts with Radon complexity. Each boundary comparison and arithmetic subscript adds one point. Up to four more points reflect the fraction of executable lines missed by the suite, measured with coverage.py inside Docker. File history adds 0.1 per commit (up to two points) and one per fix-related subject (up to five) among the latest 100 commits. These are heuristics. Missing data contributes no points. Unavailable coverage appears as null. Ties use the function ID. Inspect the selection event for the inputs and chosen order. A resumed hunt keeps its original selection.
+
+## Comparing settings
+
+The bundled [experiment.yaml](experiment.yaml) compares verification off and on. Each setting sees 20 park rules twice, once with a deliberate boundary mistake and once unchanged. The 80 cases share **one** budget. Evaluation never publishes changes.
+
+Rebuild both images after updating. To run the scripted check without a model or credentials, use these commands from the project root in PowerShell.
+
+```powershell
+uv sync --locked
+docker build -f docker/Dockerfile.sandbox -t bughunter-sandbox:local docker
+docker build -f docker/Dockerfile.mutation -t bughunter-mutation:local docker
+$env:BUGHUNTER_TEST_DOCKER="1"
+uv run pytest -vs tests/test_evaluation.py::test_docker_pilot
+```
+
+The test feeds scripted responses to the CLI and runs actual tests in Docker. Its purpose is to check the scoring math, including false alarms and missed bugs. It cannot establish how well a model performs.
+
+For a **live** evaluation, configure your model as above and review your budget first. The default ten calls will stop a full grid early. The following example raises the limits for a local model and keeps the default zero-dollar cap.
+
+```powershell
+$env:BUGHUNTER_BUDGET__MAX_CALLS="400"
+$env:BUGHUNTER_BUDGET__MAX_TOKENS="500000"
+$env:BUGHUNTER_BUDGET__MAX_SECONDS="14400"
+uv run bughunter eval --config experiment.yaml
+uv run bughunter report RUN_ID
+```
+
+- Paths in the YAML are relative to that file. Add `manifest: path/to/manifest.json` to reuse a trusted, matching mutation run. Otherwise the evaluation runs mutation testing in Docker first. Use `--settings path/to/model.toml` for separate model and budget settings.
+- Each combination of the `grounding`, `verification`, `selection` and `skeptic` lists runs `repeats` times. The seed advances per repeat. Cache entries are separate for each arm and seed. Replaying identical requests can reduce billed cost to zero. A deterministic model may give identical answers across repeats.
+- The first caught mutation per eligible function is paired with its original. Both hide the files containing the tests that caught the mistake. Repairs are checked against the original full suite. Controls assume the original behavior is correct.
+- A verified arm raises an alert only for a repeated failure. An unverified arm raises an alert for any surviving hypothesis. Afterward a separate scorer checks the claimed input on the original and changed functions in Docker. Its results never go back to the agent. A correct alert must distinguish the two versions in the intended direction. Equivalent behavior means the input did not distinguish them.
+- Precision divides correct alerts by all alerts. Recall divides correct alerts by the selected mutations. A wrong claim on a changed function counts as a false alarm and a miss. Fix success uses correctly identified, verified bugs. Cost per true positive divides billed model cost for completed cases by correct alerts.
+- Look in `.bughunter/runs/RUN_ID/` for `results.csv`, `report.md`, `report.json` and `precision.svg`. The reports include failures and 95% percentile intervals from resampling whole functions with their controls and repeats. Undefined ratios are omitted from the interval calculation. Small samples can give misleadingly narrow intervals. Partial runs are marked and contain completed cases only.
+- In Python, `bughunter.analysis.results.evaluation_by_arm(database, run_id)` reads one grid from the SQLite database. The older `bughunter.analysis.metrics.by_arm(database)` pools runs across the three primary settings, including both skeptic modes.
 
 ## Providers and budgets
 

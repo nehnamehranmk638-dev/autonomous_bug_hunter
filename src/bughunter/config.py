@@ -72,6 +72,7 @@ class ExperimentSettings(BaseModel):
 
     grounding: Grounding = "docstring_and_tests"
     verification: bool = True
+    skeptic: bool = False
     target_selection: Literal["risk_ranked", "random"] = "risk_ranked"
     seed: int = 0
 
