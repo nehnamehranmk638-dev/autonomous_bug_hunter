@@ -42,3 +42,8 @@ jobs:
         env:
           BUGHUNTER_TEST_DOCKER: "1"
         run: uv run --locked pytest -v tests/test_sandbox_docker.py
+      - name: Replay the local model's ticket check in Docker
+        if: matrix.python-version == '3.13'
+        env:
+          BUGHUNTER_TEST_DOCKER: "1"
+        run: uv run --locked pytest -v tests/test_hunt.py::test_graph_with_live_docker

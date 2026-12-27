@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 from time import monotonic
 from typing import Literal
 
@@ -53,6 +54,24 @@ class BudgetGuard:
         self._calls = 0
         self._tokens = 0
         self._cost = Decimal(0)
+        self._journal: Path | None = None
+
+    def track(self, path: Path) -> None:
+        """Restore charges, including unfinished requests, before resuming a run."""
+        self._journal = path
+        if path.exists():
+            prior = BudgetSnapshot.model_validate_json(path.read_bytes())
+            self._calls = prior.calls
+            self._tokens = prior.tokens
+            self._cost = prior.cost_usd
+            self._started_at -= prior.elapsed_seconds
+        self.save()
+
+    def save(self) -> None:
+        if self._journal is not None:
+            temp = self._journal.with_suffix(".tmp")
+            temp.write_text(self.snapshot().model_dump_json(), encoding="utf-8")
+            temp.replace(self._journal)
 
     def snapshot(self) -> BudgetSnapshot:
         return BudgetSnapshot(
@@ -78,11 +97,13 @@ class BudgetGuard:
         self._calls += 1
         self._tokens = tokens
         self._cost = cost
+        self.save()
         return timeout
 
     def reconcile(self, allowance: TokenUsage, actual: TokenUsage) -> None:
         self._tokens += actual.total - allowance.total
         self._cost += self._price(actual) - self._price(allowance)
+        self.save()
         self._check_usage(self._tokens, self._cost)
         self.time_remaining()
 

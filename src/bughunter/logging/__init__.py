@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, JsonValue, NonNegativeInt
 
@@ -54,10 +54,10 @@ class RunLog:
         seed: int = 0,
         flags: dict[str, JsonValue] | None = None,
         prompts: dict[str, str] | None = None,
+        resume: str | None = None,
     ) -> None:
-        self.run_id = uuid4().hex
+        self.run_id = UUID(resume).hex if resume is not None else uuid4().hex
         self.directory = root / "runs" / self.run_id
-        self.directory.mkdir(parents=True)
         self.database = root / "runs.sqlite3"
         self._secrets = (
             [
@@ -69,6 +69,22 @@ class RunLog:
             else []
         )
         arm = settings.experiment if settings else ExperimentSettings(seed=seed)
+        if resume is not None:
+            if not self.directory.is_dir() or not self.database.is_file():
+                raise ValueError("Unknown run ID.")
+            previous = self.events("run")
+            if not previous or any(
+                previous[0].get(key) != value
+                for key, value in {
+                    "command": command,
+                    "flags": flags or {},
+                    "prompt_versions": prompts or {},
+                    "settings": settings.model_dump(mode="json") if settings else {},
+                }.items()
+            ):
+                raise ValueError("Resume requires the original source, settings and options.")
+            return
+        self.directory.mkdir(parents=True)
         self.record(
             "run",
             {
@@ -83,6 +99,13 @@ class RunLog:
                 "flags": flags or {},
             },
         )
+
+    def events(self, kind: str) -> list[dict[str, JsonValue]]:
+        with closing(sqlite3.connect(self.database)) as db:
+            rows = db.execute("SELECT event FROM events WHERE run_id=? ORDER BY id", (self.run_id,))
+            return [
+                event["payload"] for (line,) in rows if (event := json.loads(line))["kind"] == kind
+            ]
 
     def _redact(self, value: JsonValue) -> JsonValue:
         if isinstance(value, dict):

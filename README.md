@@ -1,6 +1,27 @@
 # Bug Hunter
 
-Bug Hunter studies how well AI can find logic mistakes in Python. Phase 1 reads a project and makes practice problems from small changes that its own tests catch. You can try the ticket counter without an AI account.
+Bug Hunter studies how well AI can find logic mistakes in Python. It asks a model to suggest a specific input and the correct answer, then checks the claim in Docker. You can also try the ticket counter without an AI account.
+
+## Ask the AI to investigate
+
+Install Python 3.11+, uv and a Linux Docker engine. Configure a model as described under **AI setup** below. For a slow local model, increase `BUGHUNTER_BUDGET__MAX_SECONDS` in `.env`. The default is 120 seconds for the run.
+
+```sh
+uv sync --locked
+docker build -f docker/Dockerfile.sandbox -t bughunter-sandbox:local docker
+uv run bughunter run examples/tickets --function tickets.group_discount
+```
+
+This selects the function to inspect. The model chooses whether to flag it, the input to try and the expected answer. The test writer must use the same call and expected result. Bug Hunter checks the test structure before Docker runs it three times. It permits three rewrites of a broken test. A consistent failure is a likely bug, subject to whether the proposed rule is correct.
+
+Phase 3 supports local Python projects and top-level synchronous functions with literal arguments and return values. The AI receives the selected code and the allowed context. Hosted providers receive that information over the network. All discovery runs are read-only.
+
+- Omit `--function` to check up to three functions. Set `--top-k` to change the number. Selection uses source order pending risk ranking in Phase 5. Use `--selection random` for seeded sampling.
+- Choose `--grounding none`, `type_hints`, `docstring` or `docstring_and_tests` to control the evidence. The last option is the default.
+- Use `--no-verify` to collect ideas without test generation or Docker. Those ideas are labeled `unverified`.
+- Add `--resume RUN_ID` to the original command after an interruption. Use the same source and settings. Each run saves its steps and usage under `.bughunter/runs/RUN_ID/`. Completed functions are skipped on resume. Unfinished calls retain their estimated charges.
+
+Read `report.md` for the summary or `events.jsonl` for individual claims and tests. The model can return no proposal. Only matching, repeated assertion failures contribute to the reproduced count. Automatic fixes come in Phase 4.
 
 ## Try the ticket counter
 
@@ -54,7 +75,7 @@ Each analysis, mutation or model check writes a run ID and events to `.bughunter
 
 The logging API accepts labeled hypothesis outcomes for future experiments. `bughunter.analysis.metrics.by_arm` groups those records by experiment settings and computes precision, recall and cost. An unchanged comparison function can still contain a pre-existing mistake.
 
-## Optional AI setup
+## AI setup
 
 Install Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). Copy `.env.example` to `.env` and set `BUGHUNTER_LLM__MODEL` to a structured-output-capable model you have access to. The default provider is local Ollama. Start Ollama and install your chosen model before the smoke check.
 

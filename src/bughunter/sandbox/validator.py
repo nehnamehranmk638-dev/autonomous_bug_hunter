@@ -2,10 +2,12 @@
 
 import ast
 import re
+from collections.abc import Callable
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from bughunter.llm import BudgetExceeded
 from bughunter.sandbox.runner import TEST_FILE, Execution, run_test, snapshot
 
 Label = Literal["likely_bug", "refuted", "broken_test", "flaky", "timeout", "review", "unverified"]
@@ -136,6 +138,7 @@ def verify(
     *,
     timeout: int = 10,
     verification: bool = True,
+    remaining: Callable[[], float] | None = None,
 ) -> Verdict:
     """Run only the submitted test in a fresh container on each attempt."""
     if not verification:
@@ -143,7 +146,14 @@ def verify(
     runs = []
     with snapshot(files, source) as folder:
         for _ in range(3):
-            result = run_test(folder, timeout)
+            allowance = min(timeout, int(remaining())) if remaining else timeout
+            if allowance < 1:
+                raise BudgetExceeded("seconds")
+            result = run_test(folder, allowance)
+            if remaining:
+                remaining()
+                if result.timed_out and allowance < timeout:
+                    raise BudgetExceeded("seconds")
             runs.append(result)
             if result.timed_out:
                 break

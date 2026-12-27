@@ -1,0 +1,17 @@
+[
+  {
+    "hypothesis": {
+      "function": "tickets.group_discount",
+      "suspected_bug": "The function does not seem to implement the group discount for exactly 10 tickets. It only gives a discount for more than 10 tickets.",
+      "category": "implementation error",
+      "trigger_input": "10",
+      "expected_behavior": "True",
+      "expected_behavior_source": "docstring",
+      "reasoning": "The docstring promises a discount for groups of ten or more, but the function only returns True for groups with more than 10 tickets.",
+      "confidence": 0.9
+    }
+  },
+  {
+    "source": "from tickets import group_discount\n\ndef test_case():\n    assert group_discount(10) == True"
+  }
+]

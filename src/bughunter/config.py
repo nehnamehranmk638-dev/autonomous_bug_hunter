@@ -20,6 +20,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 ProviderName = Literal["ollama", "gemini", "openai"]
+Grounding = Literal["none", "type_hints", "docstring", "docstring_and_tests"]
 USD = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
 
 
@@ -69,9 +70,7 @@ class BudgetLimits(BaseModel):
 class ExperimentSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    grounding: Literal["none", "type_hints", "docstring", "docstring_and_tests"] = (
-        "docstring_and_tests"
-    )
+    grounding: Grounding = "docstring_and_tests"
     verification: bool = True
     target_selection: Literal["risk_ranked", "random"] = "risk_ranked"
     seed: int = 0

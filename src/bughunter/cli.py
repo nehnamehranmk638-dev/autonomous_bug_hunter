@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from bughunter.analysis.python import analyze
 from bughunter.config import Settings, describe_settings_error, load_settings
+from bughunter.hunt import Summary, hunt
 from bughunter.llm import BudgetExceeded, LLMProviderError, StructuredOutputError, client_for
 from bughunter.llm.budget import BudgetSnapshot
 from bughunter.logging import RunLog, revision
@@ -54,6 +56,62 @@ def _settings(path: Path | None) -> Settings:
 def check_config(config: ConfigPath = None) -> None:
     """Validate settings and print them with credentials omitted."""
     typer.echo(_settings(config).model_dump_json(indent=2))
+
+
+@app.command()
+def run(
+    repo: Path,
+    config: ConfigPath = None,
+    function: Annotated[
+        str | None, typer.Option(help="Qualified name, e.g. tickets.group_discount.")
+    ] = None,
+    grounding: str | None = None,
+    verify: Annotated[bool | None, typer.Option("--verify/--no-verify")] = None,
+    selection: str | None = None,
+    top_k: Annotated[int, typer.Option(min=1)] = 3,
+    budget_usd: Decimal | None = None,
+    resume: str | None = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Discovery only (always enabled).")
+    ] = True,
+) -> None:
+    """Investigate Python logic bugs without modifying the project."""
+    settings = _settings(config)
+    overrides = {"grounding": grounding, "verification": verify, "target_selection": selection}
+    try:
+        experiment = settings.experiment.model_dump()
+        experiment.update({key: value for key, value in overrides.items() if value is not None})
+        settings.experiment = type(settings.experiment).model_validate(experiment)
+        if budget_usd is not None:
+            settings.budget = type(settings.budget).model_validate(
+                {**settings.budget.model_dump(), "max_usd": budget_usd}
+            )
+        project = analyze(repo)
+
+        async def execute() -> Summary:
+            async with httpx.AsyncClient() as http:
+                return await hunt(
+                    project,
+                    settings,
+                    client_for(settings, http),
+                    top_k=top_k,
+                    function=function,
+                    resume=resume,
+                )
+
+        report = asyncio.run(execute())
+    except ValidationError as error:
+        typer.echo(describe_settings_error(error), err=True)
+        raise typer.Exit(2) from None
+    except (OSError, sqlite3.Error, SyntaxError):
+        typer.echo("Check the project source and run directory.", err=True)
+        raise typer.Exit(1) from None
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from None
+    typer.echo(report.model_dump_json(indent=2))
+    if report.status != "complete":
+        raise typer.Exit(1)
 
 
 async def _smoke(settings: Settings, prompt: str) -> SmokeReport:
